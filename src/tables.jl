@@ -30,31 +30,74 @@ Tables.schema(t::ParsedTable) =
 # hold `missing` (an empty or sentinel cell, a short row, or — for a requested
 # type — an invalid cell that the parse will report and leave missing), and
 # `maxlens[q]` grows to the longest text value. All three carry from window to
-# window: they only grow. Columns are independent, so they validate in parallel.
+# window: they only grow.
+#
+# Each chunk validates every selected column while its bytes are in cache, and
+# the chunks validate in parallel. They all start from the window's incoming
+# types, and each widens a column only as far as its own cells need. Widening
+# keeps every value a narrower type accepted, so the window's type is the join
+# of the chunks' types, whatever the chunk order. Microseconds are the one
+# exception: they cannot hold every nanosecond value, so a chunk that settled
+# at nanoseconds is checked again when its window widens to microseconds.
 function settlebatchschema!(types::Vector{Type}, buf, chunks, plan::ColumnPlan,
                             maxlens::Vector{Int}, allowmissing::Vector{Bool};
                             parallel::Bool=false, tasklimit::Int=1)
-    settle = q -> begin
-        j = plan.sources[q]
-        d = plan.columns[j]
-        requested = d.parsetype !== nothing
+    nq, nk = length(types), length(chunks)
+    checktypes = Vector{Type}(undef, nq)
+    requested = Vector{Bool}(undef, nq)
+    for q in 1:nq
+        d = plan.columns[plan.sources[q]]
+        requested[q] = d.parsetype !== nothing
         # a requested narrow type is checked at its own range; a requested
         # string type is checked as text
-        checktype = requested && !_hasstringrequest(d) ?
-                    something(accessparsetype(d), types[q]) : types[q]
-        T, sawmissing, maxlen = _settlecolumn(checktype, buf, chunks, j, columnopts(plan, j),
-                                              requested, allowmissing[q], maxlens[q])
-        allowmissing[q] = sawmissing
-        maxlens[q] = maxlen
-        # the batch parses with the native (wide) parser; narrowing follows
-        requested || (types[q] = T)
+        checktypes[q] = requested[q] && !_hasstringrequest(d) ?
+                        something(accessparsetype(d), types[q]) : types[q]
     end
-    if parallel && tasklimit > 1 && length(types) > 1
-        _taskforeach(settle, eachindex(types), tasklimit)
+    settled = Matrix{Type}(undef, nq, nk)
+    sawmissing = fill(false, nq, nk)
+    lens = zeros(Int, nq, nk)
+    settle = k -> _settlechunk!(settled, sawmissing, lens, checktypes, requested, buf,
+                                chunks[k], k, plan)
+    if parallel && tasklimit > 1 && nk > 1
+        _taskforeach(settle, 1:nk, tasklimit)
     else
-        foreach(settle, eachindex(types))
+        foreach(settle, 1:nk)
+    end
+    for q in 1:nq
+        T = checktypes[q]
+        for k in 1:nk
+            T = promote_kernel(T, settled[q, k])
+        end
+        if T === _TS_US
+            j = plan.sources[q]
+            for k in 1:nk
+                settled[q, k] === _TS_NS || continue
+                T = promote_kernel(T, _settlecolumn(_TS_US, buf, (chunks[k],), j,
+                                                    columnopts(plan, j), requested[q],
+                                                    false, 0)[1])
+            end
+        end
+        allowmissing[q] |= any(view(sawmissing, q, :))
+        maxlens[q] = max(maxlens[q], maximum(view(lens, q, :); init=0))
+        # the batch parses with the native (wide) parser; narrowing follows
+        requested[q] || (types[q] = T)
     end
     return allowmissing
+end
+
+# Validate every selected column of chunk `k`, each from its incoming type.
+function _settlechunk!(settled::Matrix{Type}, sawmissing::Matrix{Bool}, lens::Matrix{Int},
+                       checktypes::Vector{Type}, requested::Vector{Bool}, buf,
+                       ci::ChunkIndex, k::Int, plan::ColumnPlan)
+    for q in eachindex(checktypes)
+        j = plan.sources[q]
+        T, sm, ml = _settlecolumn(checktypes[q], buf, (ci,), j, columnopts(plan, j),
+                                  requested[q], false, 0)
+        settled[q, k] = T
+        sawmissing[q, k] = sm
+        lens[q, k] = ml
+    end
+    return nothing
 end
 
 # Validate one column from its current type, re-entering with the promoted
