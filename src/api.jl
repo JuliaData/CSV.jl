@@ -2473,6 +2473,21 @@ end
 
 function Base.getindex(c::LazyColumn, i::Int)
     @boundscheck checkbounds(c, i)
+    return _lazyget(c, i)
+end
+
+# Text cells cross their calls as view parts (see `_viewvalue`).
+@inline function Base.getindex(c::LazyColumn{ELT, DataString}, i::Int) where {ELT}
+    @boundscheck checkbounds(c, i)
+    return _viewvalue(_lazyview(c, i))
+end
+
+function _lazyview(c::LazyColumn, i::Int)
+    s = @inline _lazyget(c, i)
+    return s === missing ? _MISSINGVIEW : _viewparts(s)
+end
+
+@inline function _lazyget(c::LazyColumn, i::Int)
     ci, lr = _lazylocate(c, i)
     sp = fieldspan(ci, lr, c.j)
     sp === nothing && return missing                       # short row
@@ -2517,7 +2532,24 @@ end
     return _lazyvalue(c, pos, len)
 end
 
-function Base.iterate(c::LazyColumn, state=(1, 0, 0))
+Base.iterate(c::LazyColumn, state=(1, 0, 0)) = _lazynext(c, state)
+
+@inline function Base.iterate(c::LazyColumn{ELT, DataString}, state=(1, 0, 0)) where {ELT}
+    p, data, next = _lazynextview(c, state)
+    next[3] < 0 && return nothing
+    return _viewvalue((p, data)), next
+end
+
+# The next cell as view parts, with a negative count in the state at the end.
+function _lazynextview(c::LazyColumn, state)
+    it = @inline _lazynext(c, state)
+    it === nothing && return (PAYLOAD_MISSING, EMPTY_BYTES, (0, 0, -1))
+    s, next = it
+    s === missing && return (PAYLOAD_MISSING, EMPTY_BYTES, next)
+    return (_viewparts(s)..., next)
+end
+
+@inline function _lazynext(c::LazyColumn, state)
     k, lr, done = state
     done >= c.nrows && return nothing
     chunks = c.chunks
@@ -2790,6 +2822,14 @@ _rowcell(::Type{Missing}, v::_IndexedRow, j::Int, ::Val{:error}) =
     _strictrowvalue(v, j, Missing)
 _rowcell(::Type{Missing}, v::_IndexedRow, j::Int, ::Val) = missing
 _rowcell(::Type{T}, v::_IndexedRow, j::Int, ::Val) where {T} = _typedvalue(T, v, j)
+# Text cells cross their calls as view parts (see `_viewvalue`).
+@inline _rowcell(::Type{DataString}, v::_IndexedRow, j::Int, ::Val) = v[j]
+@inline _rowcell(::Type{DataString}, v::_IndexedRow, j::Int, ::Val{:error}) =
+    _viewvalue(_strictview(v, j))
+function _strictview(view::_IndexedRow, j::Int)
+    s = @inline _strictrowvalue(view, j, DataString)
+    return s === missing ? _MISSINGVIEW : _viewparts(s)
+end
 # per-cell string materialization for Rows(stringtype=...) and requested
 # string types; extensions may add
 _rowstring(::Type{String}, x::DataString) = String(x)
