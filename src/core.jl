@@ -2004,10 +2004,17 @@ function quoteparity(buf::Vector{UInt8}, from::Int, to::Int, d::Dialect)::Bool
     q = d.oq
     n = 0
     i = from
-    # Check eight bytes at a time. Count matching quote bytes without creating
-    # a separate value for each byte.
     GC.@preserve buf begin
         p = pointer(buf)
+        # Only the parity matters, so XOR the 64-byte quote masks together and
+        # count their bits once. The remainder goes eight bytes at a time, then
+        # byte by byte.
+        acc = zero(UInt64)
+        @inbounds while i + 63 <= to
+            acc ⊻= byte_mask_vec(p + i - 1, q)
+            i += 64
+        end
+        n += count_ones(acc)
         @inbounds while i + 7 <= to
             w = ltoh(unsafe_load(Ptr{UInt64}(p + i - 1)))
             n += count_ones(movemask(eqmarks(w, q)))

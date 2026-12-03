@@ -563,6 +563,20 @@ end
     end
 end
 
+@testset "structural: quote parity of a range matches a byte count" begin
+    rng = MersenneTwister(0x9a71)
+    d = K.Dialect(; delim=',')
+    for n in [0:10; 62:66; 126:130; 190:194; rand(rng, 0:2000, 40)]
+        buf = rand(rng, UInt8.(collect("a\",\n")), n + 9)
+        for from in (1, 2, 8, 9), to in (n, n + 1, n + 9)
+            to >= from - 1 || continue
+            @test K.quoteparity(buf, from, to, d) ==
+                  isodd(count(==(UInt8('"')), view(buf, from:to)))
+        end
+    end
+    @test !K.quoteparity(Vector{UInt8}("\"\"\""), 1, 3, K.Dialect(; delim=',', quoted=false))
+end
+
 @testset "structural: raw-byte scanner differential" begin
     rng = MersenneTwister(0x30bb1e)
     alphabet = ['a', 'b', '#', '/', '"', ',', '\r', '\n']
