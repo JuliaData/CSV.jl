@@ -805,7 +805,10 @@ const NativeFloat = Union{Float64, Float32, Float16}
     v, rc = Parsers.parsefloat(T, buf, i, j, vo.decimal)
     return (v, _fixedfloatusable(rc))
 end
-parsevalue(::Type{T}, buf::Vector{UInt8}, i::Int, j::Int, vo::ValueOpts,
+# Types without a scratch method (Bool, dates, times, Char) reach their parser
+# through this forward. Inlined, so each column loop inlines that parser too
+# instead of calling it once per cell.
+@inline parsevalue(::Type{T}, buf::Vector{UInt8}, i::Int, j::Int, vo::ValueOpts,
                    scratch::Vector{UInt8}) where {T} = parsevalue(T, buf, i, j, vo)
 
 # Narrow integer requests use the native integer parsers, then convert at the
