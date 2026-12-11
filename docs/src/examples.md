@@ -122,7 +122,7 @@ using Downloads
 file = CSV.File(Downloads.download(url))
 ```
 
-For an optional runnable URL example, the [three-row identifier CSV](https://spreadsheettoapp.ai/examples/csv-identifier-check.csv)
+For an optional runnable URL example, the [three-row identifier CSV](assets/identifiers.csv)
 has distinct text IDs `001`, `1`, and `010`. If the column is inferred as
 integers, `001` and `1` become the same value. Request `String` for that
 column when reading, rather than converting an inferred integer back to text:
@@ -130,14 +130,15 @@ column when reading, rather than converting an inferred integer back to text:
 ```julia
 using CSV
 
-url = "https://spreadsheettoapp.ai/examples/csv-identifier-check.csv"
+url = "https://raw.githubusercontent.com/JuliaData/CSV.jl/main/docs/src/assets/identifiers.csv"
 collect(CSV.File(url).ExternalID)  # [1, 1, 10]
 file = CSV.File(url; types=Dict(:ExternalID => String))
 collect(file.ExternalID)           # ["001", "1", "010"]
 ```
 
-This optional example accesses a remote file when run manually; the documentation
-build does not download it.
+The documentation build does not download the CSV. The bundled file reproduces
+the [original identifier fixture](https://spreadsheettoapp.ai/examples/csv-identifier-check.csv)
+published by Spreadsheet to App.
 
 ## [Reading from a zip file](@id zip_example)
 
