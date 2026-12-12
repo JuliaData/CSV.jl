@@ -6,7 +6,8 @@ Depth = 2
 ```
 
 Most examples read literal text through `IOBuffer`; a `String` source is a
-file path or URL. File paths and URLs below are placeholders.
+file path or URL. File paths and URLs below are placeholders unless a downloadable
+fixture is provided.
 
 ## [Start here: read, inspect, and write](@id first_example)
 
@@ -120,6 +121,24 @@ file = CSV.File(http_response.body)
 using Downloads
 file = CSV.File(Downloads.download(url))
 ```
+
+For an optional runnable URL example, the [three-row identifier CSV](assets/identifiers.csv)
+has distinct text IDs `001`, `1`, and `010`. If the column is inferred as
+integers, `001` and `1` become the same value. Request `String` for that
+column when reading, rather than converting an inferred integer back to text:
+
+```julia
+using CSV
+
+url = "https://raw.githubusercontent.com/JuliaData/CSV.jl/main/docs/src/assets/identifiers.csv"
+collect(CSV.File(url).ExternalID)  # [1, 1, 10]
+file = CSV.File(url; types=Dict(:ExternalID => String))
+collect(file.ExternalID)           # ["001", "1", "010"]
+```
+
+The documentation build does not download the CSV. The bundled file reproduces
+the [original identifier fixture](https://spreadsheettoapp.ai/examples/csv-identifier-check.csv)
+published by Spreadsheet to App.
 
 ## [Reading from a zip file](@id zip_example)
 
