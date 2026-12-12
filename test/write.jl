@@ -515,6 +515,14 @@ Base.iterate(::ThrowingRows, state=1) =
     @test str(io -> W.write(io, (a=["x,y"],); quotechar="'")) == "a\n'x,y'\n"
     @test str(io -> W.write(io, (a=["x"],); quotestyle="all")) == "\"a\"\n\"x\"\n"
     @test str(io -> W.write(io, (a=[1, missing],); missingstring=nothing)) == "a\n1\n\n"
+    # Validate the requested style before the quotestrings shorthand can override it.
+    existing = joinpath(dir, "existing.csv")
+    for style in (:al, "al", :none)
+        write(existing, "original\n")
+        @test_throws ArgumentError W.write(existing, (a=["x"],); quotestrings=true, quotestyle=style)
+        @test read(existing, String) == "original\n"
+        @test_throws ArgumentError CSV.RowWriter((a=["x"],); quotestrings=true, quotestyle=style)
+    end
     @test_throws ArgumentError W._writeopts(; quotechar="ab")
     @test_throws ArgumentError W._writeopts(; decimal='é')
     for decimal in (('0':'9')..., '+', '-', 'e', 'E', '"')

@@ -138,9 +138,9 @@ function _writeopts(; delim::Union{Char, AbstractString}=',',
     quotestyle = Symbol(quotestyle)
     quotestrings && quotestyle === :none &&
         throw(ArgumentError("quotestrings=true conflicts with quotestyle=:none"))
-    quotestrings && (quotestyle = :all)
     quotestyle in WRITE_QUOTESTYLES ||
         throw(ArgumentError("quotestyle must be :minimal, :all, or :none"))
+    quotestrings && (quotestyle = :all)
     oq = _asciibyte("openquotechar", something(openquotechar, quotechar))
     cq = _asciibyte("closequotechar", something(closequotechar, quotechar))
     e = escapechar === nothing ? cq : _asciibyte("escapechar", escapechar)
