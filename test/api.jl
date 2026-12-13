@@ -1415,6 +1415,32 @@ end
           (Date(2023, 1, 15), Date(2023, 1, 16))
 end
 
+@testset "Chunks settles a window's types across its index chunks" begin
+    # Each index chunk of a window settles its own types; the window takes their
+    # join. Conflicts sit in different chunks, and a chunk that settled at
+    # nanoseconds must be checked again when another chunk needs microseconds.
+    n = 30_000
+    cell(i, early, late, default) = i == 7 ? early : i == n - 7 ? late : default
+    input = "a,b,c,d,e\n" * join((join((cell(i, "1", "2.5", string(i)),
+                                         cell(i, "2001-01-01T00:00:00.123456789",
+                                              "9999-12-31T00:00:00", "2001-01-01T00:00:00"),
+                                         cell(i, "", "170141183460469231731687303715884105727", ""),
+                                         cell(i, "2020-01-01", "x", "2020-01-02"),
+                                         cell(i, "2001-01-01T00:00:00.5", "9999-12-31T00:00:00",
+                                              "2001-01-01T00:00:00")), ',')
+                                   for i in 1:n), '\n') * "\n"
+    file = A.File(IOBuffer(input); pool=false)
+    ref = colvalues(file)
+    for nt in (1, 4)
+        parts = collect(A.Chunks(IOBuffer(input); chunkbytes=length(input), ntasks=nt))
+        @test length(parts) == 1
+        @test Tables.schema(only(parts)).types == Tables.schema(file).types
+        @test isequal(colvalues(only(parts))[2], ref[2])
+    end
+    @test Tables.schema(file).types == (Float64, K.DataString, Union{Missing, Int128}, K.DataString,
+                                        Timestamp{Dates.Microsecond})
+end
+
 @testset "Chunks streams windows of the data range" begin
     # One window is one batch. Batch boundaries move with `chunkbytes`; the rows,
     # the schema, and the diagnostics do not.
