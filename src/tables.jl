@@ -227,15 +227,18 @@ end
 # Iteration returns small row views over the index. A cell is parsed only when
 # the caller reads it.
 
-struct _IndexedRows
-    name::String
-    buf::Vector{UInt8}
-    chunks::Vector{ChunkIndex}
-    names::Vector{Symbol}
-    lookup::Dict{Symbol, Int}
-    opts::ValueOpts
-    colopts::Union{Nothing, Vector{ValueOpts}}
-    d::Dialect
+# Mutable with constant fields so a row view holds the reader by reference: an
+# immutable reader (value options and dialect inline, about 200 bytes) was
+# copied into every row view and onto the stack for every cell call.
+mutable struct _IndexedRows
+    const name::String
+    const buf::Vector{UInt8}
+    const chunks::Vector{ChunkIndex}
+    const names::Vector{Symbol}
+    const lookup::Dict{Symbol, Int}
+    const opts::ValueOpts
+    const colopts::Union{Nothing, Vector{ValueOpts}}
+    const d::Dialect
 end
 
 _IndexedRows(buf, chunks, names, lookup, plan::ColumnPlan, d, source::String="") =
