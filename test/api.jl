@@ -1301,7 +1301,7 @@ end
     end
 end
 
-@testset "Rows cell access allocations do not grow with row count" begin
+@testset "Rows and lazy cell access allocations do not grow with row count" begin
     mkrows(n) = A.Rows(IOBuffer("a,b,c\n" *
         join(("$i,s$i,$i.5" for i in 1:n), '\n') * "\n"); types=[Int64, String, Float64])
     small, big = mkrows(500), mkrows(5000)
@@ -1329,6 +1329,47 @@ end
     @test sumcells(projected, r -> r[index[]]) == 4.0
     @test first(small)["c"] == 1.5
     @test_throws KeyError first(small)[:nope]
+    # Text cells, inline and view-length, with empty cells reading as missing,
+    # in both missing-handling modes.
+    text(i) = isodd(i) ? (i % 3 == 0 ? "a longer text value $i" : "s$i") : ""
+    mktext(n; kw...) = A.Rows(IOBuffer("a,b\n" * join(("$i,$(text(i))" for i in 1:n), '\n') *
+                                       "\n"); kw...)
+    function lensum(rows, getcell::F) where {F}
+        total = 0
+        for row in rows
+            x = getcell(row)
+            total += x === missing ? -1 : ncodeunits(x)
+        end
+        return total
+    end
+    expected(n) = sum(i -> isempty(text(i)) ? -1 : ncodeunits(text(i)), 1:n)
+    for kw in ((;), (; strict=true))
+        small, big = mktext(500; kw...), mktext(5000; kw...)
+        for getcell in (r -> r.b, r -> r[2], r -> r[:b], r -> r["b"],
+                        r -> Tables.getcolumn(r, 2), r -> Tables.getcolumn(r, :b))
+            @test lensum(small, getcell) == expected(500)
+            @test lensum(big, getcell) == expected(5000)
+            @test @allocated(lensum(big, getcell)) == @allocated(lensum(small, getcell))
+        end
+    end
+    # Lazy text columns, by index and by iteration.
+    lazycol(n) = Tables.getcolumn(A.lazy(IOBuffer("a,b\n" * join(("$i,$(text(i))" for i in 1:n),
+                                                                 '\n') * "\n")), :b)
+    function lazysum(c)
+        total = 0
+        for i in eachindex(c)
+            x = c[i]
+            total += x === missing ? -1 : ncodeunits(x)
+        end
+        for x in c
+            total += x === missing ? -1 : ncodeunits(x)
+        end
+        return total
+    end
+    small, big = lazycol(500), lazycol(5000)
+    @test lazysum(small) == 2 * expected(500)
+    @test lazysum(big) == 2 * expected(5000)
+    @test @allocated(lazysum(big)) == @allocated(lazysum(small))
 end
 
 @testset "source worker lifetime" begin

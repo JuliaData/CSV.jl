@@ -300,9 +300,27 @@ Tables.getcolumn(row::_IndexedRow, nm::Symbol) = row[nm]
 # are inline payloads, long cells view the input buffer (zero-copy); an
 # escaped cell unescapes into a small owned buffer that the DataString
 # then views. No String allocation on the plain path.
-function Base.getindex(row::_IndexedRow, j::Int)
+@inline function Base.getindex(row::_IndexedRow, j::Int)
+    @boundscheck checkbounds(getfield(row, :r).names, j)
+    return _viewvalue(_cellview(row, j))
+end
+
+# A call that returns `Union{Missing, DataString}` heap-allocates the value,
+# because the union is not bits-only. The cell readers therefore return a
+# DataString's two fields from their calls, with `PAYLOAD_MISSING` for
+# `missing`, and `_viewvalue` rebuilds the value inline at the access site.
+const _MISSINGVIEW = (PAYLOAD_MISSING, EMPTY_BYTES)
+@inline _viewparts(s::DataString) = (getfield(s, :p), getfield(s, :data))
+@inline _viewvalue(v::Tuple{DataStringPayload, Vector{UInt8}}) =
+    payloadlen(v[1]) < 0 ? missing : DataString(v[1], v[2], Val(:unchecked))
+
+function _cellview(row::_IndexedRow, j::Int)
+    s = @inline _cellvalue(row, j)
+    return s === missing ? _MISSINGVIEW : _viewparts(s)
+end
+
+@inline function _cellvalue(row::_IndexedRow, j::Int)
     r = getfield(row, :r)
-    @boundscheck checkbounds(r.names, j)
     sp = fieldspan(getfield(row, :ci), getfield(row, :localrow), j)
     sp === nothing && return missing
     pos, len = sp
