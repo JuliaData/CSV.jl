@@ -74,13 +74,15 @@ Types and columns:
 - `stringtype=DataStrings.DataString`: the type of inferred text.
 - `pool=false`: `true`, a ratio, `(ratio, maximum_levels)`, or per-column
   policies.
+- `poolrefs=UInt32`: set the reference type of pooled columns to `UInt8`,
+  `UInt16`, or `UInt32`. Use `:auto` for the smallest width that fits each pool.
 - `transpose=false`: read input rows as output columns.
 - `schema`: a `Tables.Schema` that names every column and its type. Every row
   is checked against it before the File returns, each column holds the
   schema's type (a `DataStrings.StringVector` for a `DataString` column, a
   `Vector` otherwise), and the read compiles with `juliac --trim`. `types`,
-  `stringtype`, `select`, `drop`, `pool`, `downcast`, `transpose`, and `scan`
-  do not apply. See [Reading with a known schema](@ref).
+  `stringtype`, `select`, `drop`, `pool`, `poolrefs`, `downcast`, `transpose`, and
+  `scan` do not apply. See [Reading with a known schema](@ref).
 - `scan`: a `Tables.Scan` request for projection, filters, and row bounds.
 - `source`: with a vector of sources, add a column naming each row's source.
 
@@ -117,7 +119,7 @@ long cell whose absolute source offset cannot fit the compact view word copies
 only that cell into a bounded backing buffer.
 
 It takes the keywords of [`CSV.File`](@ref CSV.File) for one source, except
-`pool`, `typemap`, `downcast`, `transpose`, `scan`, `on_error`, `strict`,
+`pool`, `poolrefs`, `typemap`, `downcast`, `transpose`, `scan`, `on_error`, `strict`,
 `maxproblems`, `ntasks`, and `nsample`.
 """ lazy
 @doc """
@@ -147,7 +149,7 @@ retain parse diagnostics, so use [`CSV.File`](@ref CSV.File) when
 `CSV.problems` or a diagnostic cap is needed. `select` and `drop` (a list, one
 name, a `Regex`, or an `(i, name) -> Bool` function) project columns in stable
 file order. Other keywords are those of [`CSV.File`](@ref CSV.File) for one
-source, except `pool`, `typemap`, `downcast`, `transpose`, `scan`,
+source, except `pool`, `poolrefs`, `typemap`, `downcast`, `transpose`, `scan`,
 `maxproblems`, `ntasks`, and `nsample`.
 
 With a `schema` that names every column and its type, such as
@@ -169,8 +171,9 @@ The source is a local path, an `IO`, or bytes; a URL is not downloaded.
     CSV.Chunks(source; ntasks=Threads.nthreads(), chunkbytes=nothing, keywords...)
 
 Iterate a source as [`CSV.File`](@ref CSV.File) batches that all have the
-same column types, and serve them through `Tables.partitions`. Pooling is
-decided per batch; `select` and `drop` apply to every batch. With the default
+same column types, and serve them through `Tables.partitions`. Each batch
+evaluates `pool` and `poolrefs=:auto` independently. `select` and `drop`
+apply to every batch. With the default
 `on_error=:warn`, the first batch with parse problems prints one summary
 warning; every batch keeps its own [`CSV.problems`](@ref CSV.problems).
 

@@ -862,6 +862,61 @@ end
     @test stringpool isa PooledArrays.PooledArray{String}
 end
 
+@testset "pooled reference widths" begin
+    input = "k,v\nred,x\nblue,y\nred,z\n"
+    @test eltype(A.File(IOBuffer(input); pool=true).k.refs) === UInt32
+    @test !(A.File(IOBuffer(input); poolrefs=:auto).k isa PooledArray)
+    narrow = A.File(IOBuffer(input); pool=Dict(:k => (1.0, 2)), poolrefs=UInt16)
+    @test eltype(narrow.k.refs) === valtype(narrow.k.invpool) === UInt16
+    @test narrow.k == ["red", "blue", "red"]
+    @test !(narrow.v isa PooledArray)
+    io = IOBuffer()
+    A.write(io, narrow)
+    @test String(take!(io)) == input
+    @test_throws ArgumentError A.File(IOBuffer(input); pool=true, poolrefs=Int8)
+    @test_throws ArgumentError A.Chunks(IOBuffer(input); pool=true, poolrefs=:small)
+    @test A._poolreftype(:auto, 65_535) === UInt16
+    @test A._poolreftype(:auto, 65_536) === UInt32
+    @test_throws ArgumentError A._poolreftype(UInt16, 65_536)
+
+    # Missing needs its own level in the public PooledArray.
+    labels = ["v$i" for i in 1:255]
+    text = "k\n" * join(labels, '\n') * "\n"
+    col = A.File(IOBuffer(text); pool=true, poolrefs=:auto).k
+    @test eltype(col.refs) === UInt8
+    @test col == labels
+    @test eltype(A.File(IOBuffer(text); pool=true, poolrefs=UInt8).k.refs) === UInt8
+    nullable = A.File(IOBuffer(text * "\n"); ignoreemptyrows=false, pool=true,
+                      poolrefs=:auto, stringtype=String).k
+    @test eltype(nullable.refs) === UInt16
+    @test nullable.invpool[missing] == nullable.refs[end] == 256
+    @test isequal(collect(nullable), [labels; missing])
+    @test_throws ArgumentError A.File(IOBuffer(text * "\n"); ignoreemptyrows=false,
+                                      pool=true, poolrefs=UInt8)
+
+    # Each source fits UInt8, but their combined pool does not.
+    sources() = [IOBuffer(text), IOBuffer("k\nv256\nv1\n")]
+    combined = A.File(sources(); pool=true, poolrefs=:auto, source=:origin)
+    @test eltype(combined.k.refs) === UInt16
+    @test eltype(combined.origin.refs) === UInt8
+    @test combined.k == [labels; "v256"; "v1"]
+    @test_throws ArgumentError A.File(sources(); pool=true, poolrefs=UInt8)
+    # An oversized child must report the same error under parallel source reads.
+    wide() = [IOBuffer(text * "v256\n"), IOBuffer("k\nv1\n")]
+    @test_throws ArgumentError A.File(wide(); pool=true, poolrefs=UInt8, ntasks=2)
+    @test_throws ArgumentError A.File(sources(); pool=true, poolrefs=:invalid, ntasks=2)
+
+    opts = (; pool=true, poolrefs=:auto)
+    scan = Tables.Scan(select=(:k,))
+    for f in (A.File(A.lazy(IOBuffer(input)); opts...),
+              A.File(IOBuffer(input); scan, opts...),
+              A.File(IOBuffer("k,red,blue,red\n"); transpose=true, opts...),
+              first(A.Chunks(IOBuffer(input); opts...)))
+        @test eltype(f.k.refs) === UInt8
+        @test f.k == ["red", "blue", "red"]
+    end
+end
+
 @testset "value options agree" begin
     sourceparity("d\n15/01/2023\n16/01/2023\n"; kw=(; dateformat="dd/mm/yyyy"))
     sourceparity("x;y\n1,5;2\n"; kw=(; delim=';', decimal=','))

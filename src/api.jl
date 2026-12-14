@@ -1275,7 +1275,7 @@ File(source; schema=nothing, kw...) =
 function _file(source;
                types=nothing, select=nothing, drop=nothing,
                scan=nothing,
-               pool=DEFAULT_POOL,
+               pool=DEFAULT_POOL, poolrefs=UInt32,
                downcast::Bool=false,
                transpose::Bool=false,
                stringtype::Type=DataString,
@@ -1286,13 +1286,14 @@ function _file(source;
                parallel::Bool=ntasks === nothing ? Threads.nthreads() > 1 : ntasks > 1,
                validate::Bool=true,
                kw...)
-    return _file(source, types, select, drop, scan, pool, downcast, transpose, stringtype,
+    _checkpoolrefs(poolrefs)
+    return _file(source, types, select, drop, scan, pool, poolrefs, downcast, transpose, stringtype,
                  on_error, maxproblems, ntasks, parallel, validate, kw)
 end
 
 Base.@nospecializeinfer function _file(@nospecialize(source), @nospecialize(types),
                @nospecialize(select), @nospecialize(drop), @nospecialize(scan),
-               @nospecialize(pool), downcast::Bool, transpose::Bool,
+               @nospecialize(pool), @nospecialize(poolrefs), downcast::Bool, transpose::Bool,
                @nospecialize(stringtype::Type), on_error::Symbol, maxproblems::Int,
                @nospecialize(ntasks::Union{Nothing, Int}), parallel::Bool,
                validate::Bool, @nospecialize(kw))
@@ -1305,7 +1306,7 @@ Base.@nospecializeinfer function _file(@nospecialize(source), @nospecialize(type
         (select !== nothing || drop !== nothing) &&
             throw(ArgumentError("select/drop are not supported with transpose=true"))
         scan === nothing || throw(ArgumentError("scan is not supported with transpose=true"))
-        return _transposedfile(source; types, pool, downcast, stringtype, on_error,
+        return _transposedfile(source; types, pool, poolrefs, downcast, stringtype, on_error,
                                maxproblems, validate, parallel, ntasks, kw...)
     end
     capturecap = max(maxproblems, 1)
@@ -1328,12 +1329,12 @@ Base.@nospecializeinfer function _file(@nospecialize(source), @nospecialize(type
         # and reordered them)
         tasklimit = _readtasklimit(parallel, ntasks)
         t = _poolcolumns(t, _resolvepool(pool, names(t), length(names(t)); validate); tasklimit)
-        t = _finishstrings(t, stringtype, requests; tasklimit)
+        t = _finishstrings(t, stringtype, requests; tasklimit, poolrefs)
         downcast && (t = _downcast(t))
         return File(nm, t, Dict(n => j for (j, n) in enumerate(names(t))))
     end
     s = _prepareindexed(source; parallel, ntasks, maxproblems=capturecap, validate, kw...)
-    return _filefromprepared(s, _sourcename(source); types, select, drop, pool, downcast,
+    return _filefromprepared(s, _sourcename(source); types, select, drop, pool, poolrefs, downcast,
                              stringtype, on_error, maxproblems, parallel, ntasks, validate)
 end
 
@@ -1350,20 +1351,20 @@ function _setemptytypes!(plan::ColumnPlan)
 end
 
 function _filefromprepared(s::IndexedSource, nm::String; types=nothing, select=nothing,
-                           drop=nothing, pool=DEFAULT_POOL, downcast::Bool=false,
+                           drop=nothing, pool=DEFAULT_POOL, poolrefs=UInt32, downcast::Bool=false,
                            stringtype::Type=DataString,
                            on_error::Symbol=:warn, maxproblems::Int=10_000,
                            parallel::Bool=Threads.nthreads() > 1, validate::Bool=true,
                            ntasks::Union{Nothing, Int}=nothing,
                            available::Union{Nothing, Vector{Int}}=nothing)
-    return _filefromprepared(s, nm, types, select, drop, pool, downcast, stringtype,
+    return _filefromprepared(s, nm, types, select, drop, pool, poolrefs, downcast, stringtype,
                              on_error, maxproblems, parallel, validate, ntasks, available)
 end
 
 Base.@nospecializeinfer function _filefromprepared(s::IndexedSource, nm::String,
                            @nospecialize(types),
                            @nospecialize(select), @nospecialize(drop), @nospecialize(pool),
-                           downcast::Bool, @nospecialize(stringtype::Type),
+                           @nospecialize(poolrefs), downcast::Bool, @nospecialize(stringtype::Type),
                            on_error::Symbol, maxproblems::Int, parallel::Bool, validate::Bool,
                            @nospecialize(ntasks::Union{Nothing, Int}),
                            @nospecialize(available::Union{Nothing, Vector{Int}}))
@@ -1386,7 +1387,7 @@ Base.@nospecializeinfer function _filefromprepared(s::IndexedSource, nm::String,
     _reportproblems(t, on_error, firstproblem, nm)
     tasklimit = _readtasklimit(parallel, ntasks)
     t = _poolcolumns(t, poolspecs[plan.positions]; tasklimit)
-    t = _finishstrings(t, stringtype, _requestedstrings(plan); tasklimit)
+    t = _finishstrings(t, stringtype, _requestedstrings(plan); tasklimit, poolrefs)
     downcast && (t = _downcast(t))
     return File(nm, t, Dict(n => j for (j, n) in enumerate(names(t))))
 end
@@ -1420,8 +1421,9 @@ function _requestedstrings(plan::ColumnPlan, sources=plan.sources)
     return Union{Nothing, Type}[_requestedstring(plan.columns[j]) for j in sources]
 end
 
-function _finishstrings(t::ParsedTable, stringtype::Type, requests; tasklimit::Int=Threads.nthreads())
-    requests === nothing && stringtype === DataString && return _pooledarrays(t)
+function _finishstrings(t::ParsedTable, stringtype::Type, requests;
+                        tasklimit::Int=Threads.nthreads(), poolrefs=UInt32)
+    requests === nothing && stringtype === DataString && return _pooledarrays(t, String, poolrefs)
     any(c -> c isa PooledColumn || c isa DataStringVector, t.columns) || return t
     cols = AbstractVector[t.columns...]
     jobs = Int[]
@@ -1438,7 +1440,7 @@ function _finishstrings(t::ParsedTable, stringtype::Type, requests; tasklimit::I
         S = requests === nothing ? stringtype : something(requests[j], stringtype)
         c = cols[j]
         if c isa PooledColumn
-            cols[j] = _topooledarray(c, S === DataString ? String : S)
+            cols[j] = _topooledarray(c, S === DataString ? String : S, poolrefs)
         elseif c isa DataStringVector
             cols[j] = _materializecolumn(S, c, columnbudget)
         end
@@ -1492,6 +1494,8 @@ function File(sources::AbstractVector; source=nothing, kw...)
     end
     source === nothing && length(sources) == 1 && return File(first(sources); kw...)
     get(kw, :schema, nothing) === nothing || throw(ArgumentError("a schema read takes one source"))
+    poolrefs = get(kw, :poolrefs, UInt32)
+    _checkpoolrefs(poolrefs)
     strict = get(kw, :strict, false)
     on_error = get(kw, :on_error, strict ? :error : :warn)
     maxwarnings = get(kw, :maxwarnings, nothing)
@@ -1503,7 +1507,8 @@ function File(sources::AbstractVector; source=nothing, kw...)
     # strict decision to the logical concatenated input. Otherwise N sources
     # could retain N * maxproblems entries and a later source could throw before
     # the globally first problem was known.
-    childkw = merge(NamedTuple(kw), (; strict=false, on_error=:collect,
+    # Narrow once, after combining the pools, outside the source workers.
+    childkw = merge(NamedTuple(kw), (; poolrefs=UInt32, strict=false, on_error=:collect,
                                      maxwarnings=nothing, maxproblems=capturecap))
     nt = get(kw, :ntasks, nothing)
     nt === nothing || nt >= 1 || throw(ArgumentError("ntasks must be ≥ 1 (got $nt)"))
@@ -1528,7 +1533,7 @@ function File(sources::AbstractVector; source=nothing, kw...)
     total = sum(counts)
     outnames = copy(names(getfield(files[1], :table)))
     cols = AbstractVector[_chaincolumn(
-        AbstractVector[_colpiece(f, nm) for f in files], counts, total) for nm in outnames]
+        AbstractVector[_colpiece(f, nm) for f in files], counts, total, poolrefs) for nm in outnames]
     if source !== nothing
         srcname = Symbol(source isa Pair ? source.first : source)
         srcname in outnames &&
@@ -1537,7 +1542,7 @@ function File(sources::AbstractVector; source=nothing, kw...)
                [_sourceprovenance(s, i) for (i, s) in enumerate(sources)]
         expanded = eltype(vals)[vals[i] for i in eachindex(files) for _ in 1:counts[i]]
         push!(outnames, srcname)
-        push!(cols, PooledArray(expanded))
+        push!(cols, _poolvalues(expanded, poolrefs))
     end
     sort!(pending.items; lt=_sourceproblemless)
     rowbases = cumsum([0; counts[1:end-1]])
@@ -1561,7 +1566,8 @@ end
 # that every source parsed as DataString stays a DataString column: the pieces'
 # payloads join, re-pointed at their own buffers appended to one buffer list,
 # with no string copied. Other string types concatenate as `String`.
-function _chaincolumn(pieces::Vector{AbstractVector}, counts::Vector{Int}, total::Int)
+function _chaincolumn(pieces::Vector{AbstractVector}, counts::Vector{Int}, total::Int,
+                      poolrefs=UInt32)
     if any(c -> c isa DataStringVector, pieces) &&
        all(c -> c === EMPTY_COLUMN || c isa DataStringVector, pieces)
         return _chaindatastrings(pieces, counts, total)
@@ -1592,7 +1598,7 @@ function _chaincolumn(pieces::Vector{AbstractVector}, counts::Vector{Int}, total
         end
         off += n
     end
-    return pooled ? PooledArray(out) : out
+    return pooled ? _poolvalues(out, poolrefs) : out
 end
 
 function _chaindatastrings(pieces::Vector{AbstractVector}, counts::Vector{Int}, total::Int)
@@ -1809,8 +1815,8 @@ function _transposedtyped(::Type{T}, buf::Vector{UInt8}, ci, lr::Int, startf::In
     return sawmiss || declaredmissing ? out : convert(Vector{T}, out)
 end
 
-function _transposedfile(source; types=nothing, pool=DEFAULT_POOL, downcast::Bool=false,
-                         stringtype::Type=DataString,
+function _transposedfile(source; types=nothing, pool=DEFAULT_POOL, poolrefs=UInt32,
+                         downcast::Bool=false, stringtype::Type=DataString,
                          on_error::Symbol=:warn, maxproblems::Int=10_000,
                          header::Union{Bool, Integer, AbstractVector}=true,
                          skipto::Union{Nothing, Integer}=nothing,
@@ -1923,7 +1929,7 @@ function _transposedfile(source; types=nothing, pool=DEFAULT_POOL, downcast::Boo
         nm = _sourcename(source)
         _reportproblems(t, on_error, log.first, nm)
         t = _poolcolumns(t, _resolvepool(pool, names, ncols; validate); tasklimit)
-        t = _finishstrings(t, stringtype, _requestedstrings(plan); tasklimit)
+        t = _finishstrings(t, stringtype, _requestedstrings(plan); tasklimit, poolrefs)
         downcast && (t = _downcast(t))
         return File(nm, t, Dict(nm2 => j for (j, nm2) in enumerate(names)))
     finally
@@ -2247,37 +2253,67 @@ function _downcast(t::ParsedTable)
     return ParsedTable(t.names, cols, t.nrows, t.problems, t.droppedproblems)
 end
 
-# PooledColumn -> PooledArrays.PooledArray, the ecosystem dictionary type.
-# Levels materialize to String (at most the pool cap of them); refs are shared
-# outright for missing-free columns and remapped once — missing joins the pool
-# — otherwise.
-function _topooledarray(c::PooledColumn{ELT}, ::Type{S0}=String) where {ELT, S0}
-    n = length(c.levels)
-    lv = _levelvector(S0, c.levels, n)   # an abstract S0 (InlineString) resolves to a width here
-    S = eltype(lv)
-    if !(Missing <: ELT)
-        invpool = Dict{S, UInt32}(lv[i] => UInt32(i) for i in 1:n)
-        return PooledArray(PooledArrays.RefArray(poolrefs(c)), invpool, lv)
+function _checkpoolrefs(policy)
+    policy === :auto || policy === UInt8 || policy === UInt16 || policy === UInt32 ||
+        throw(ArgumentError("poolrefs must be :auto, UInt8, UInt16, or UInt32"))
+end
+
+function _poolreftype(policy, n)
+    if policy === :auto
+        n <= typemax(UInt8) && return UInt8
+        n <= typemax(UInt16) && return UInt16
+        return UInt32
     end
+    n <= typemax(policy) ||
+        throw(ArgumentError("poolrefs=$policy cannot represent $n levels; use poolrefs=:auto"))
+    return policy
+end
+
+function _makepool(refs, levels::Vector{S}, ::Type{R}) where {S, R}
+    invpool = Dict{S, R}(levels[i] => R(i) for i in eachindex(levels))
+    return PooledArray(PooledArrays.RefArray(convert(Vector{R}, refs)), invpool, levels)
+end
+
+# Concatenation and source labels have their own level sets. Size the refs
+# against the combined values, not against any one input's pool.
+function _poolvalues(values, policy)
+    # PooledArrays 0.5 chooses its own width by default and has no compress keyword.
+    col = PooledArray(values, UInt32)
+    R = _poolreftype(policy, length(col.pool))
+    return R === eltype(col.refs) ? col : _makepool(col.refs, col.pool, R)
+end
+
+# PooledColumn -> PooledArrays.PooledArray. Share the kernel references for
+# missing-free UInt32 output. Otherwise narrow them or remap missing in one pass.
+function _topooledarray(c::PooledColumn{ELT}, ::Type{S0}=String, policy=UInt32) where {ELT, S0}
+    n = length(c.levels)
+    R = _poolreftype(policy, n + (Missing <: ELT))
+    lv = _levelvector(S0, c.levels, n)   # an abstract S0 (InlineString) resolves to a width here
+    if !(Missing <: ELT)
+        return _makepool(poolrefs(c), lv, R)
+    end
+    return _poolwithmissing(poolrefs(c), lv, R)
+end
+
+function _poolwithmissing(oldrefs, lv::Vector{S}, ::Type{R}) where {S, R}
+    n = length(lv)
     pool = Vector{Union{S, Missing}}(undef, n + 1)
     @inbounds for i in 1:n
         pool[i] = lv[i]
     end
     pool[n + 1] = missing
-    invpool = Dict{Union{S, Missing}, UInt32}(pool[i] => UInt32(i) for i in 1:(n + 1))
-    oldrefs = poolrefs(c)
-    refs = similar(oldrefs)
-    mref = UInt32(n + 1)
+    refs = similar(oldrefs, R)
+    mref = R(n + 1)
     @inbounds @simd for i in eachindex(refs)
         r = oldrefs[i]
-        refs[i] = r == 0 ? mref : r
+        refs[i] = r == 0 ? mref : R(r)
     end
-    return PooledArray(PooledArrays.RefArray(refs), invpool, pool)
+    return _makepool(refs, pool, R)
 end
 
-function _pooledarrays(t::ParsedTable, ::Type{S}=String) where {S}
+function _pooledarrays(t::ParsedTable, ::Type{S}=String, policy=UInt32) where {S}
     any(c -> c isa PooledColumn, t.columns) || return t
-    cols = AbstractVector[c isa PooledColumn ? _topooledarray(c, S) : c
+    cols = AbstractVector[c isa PooledColumn ? _topooledarray(c, S, policy) : c
                           for c in t.columns]
     return ParsedTable(t.names, cols, t.nrows, t.problems, t.droppedproblems)
 end
@@ -2573,7 +2609,7 @@ function Base.show(io::IO, lf::LazyFile)
 end
 
 function File(lf::LazyFile; types=nothing, select=nothing, drop=nothing, pool=DEFAULT_POOL,
-              downcast::Bool=false, stringtype::Type=DataString, strict::Bool=false,
+              poolrefs=UInt32, downcast::Bool=false, stringtype::Type=DataString, strict::Bool=false,
               on_error::Symbol=strict ? :error : :warn,
               maxwarnings::Union{Nothing, Int}=nothing,
               maxproblems::Int=something(maxwarnings, 10_000),
@@ -2585,9 +2621,10 @@ function File(lf::LazyFile; types=nothing, select=nothing, drop=nothing, pool=DE
     ntasks === nothing || ntasks >= 1 ||
         throw(ArgumentError("ntasks must be ≥ 1 (got $ntasks)"))
     _checkstringtype(stringtype)
+    _checkpoolrefs(poolrefs)
     return _filefromprepared(getfield(lf, :prepared), getfield(lf, :name); types, select, drop,
-                             pool, downcast, stringtype, on_error, maxproblems, parallel, ntasks,
-                             validate, available=getfield(lf, :sourceindices))
+                             pool, poolrefs, downcast, stringtype, on_error, maxproblems,
+                             parallel, ntasks, validate, available=getfield(lf, :sourceindices))
 end
 
 # ---------------------------------------------------------------------------
@@ -3252,6 +3289,7 @@ struct Chunks
     stringtype::Type
     stringrequests::Union{Nothing, Vector{Union{Nothing, Type}}}  # settled per column
     poolspec::Union{Nothing, Tuple{Float64, Int}}
+    poolrefs::Union{DataType, Symbol}
     warned::Base.RefValue{Bool}   # on_error=:warn reports the first batch with problems
 end
 
@@ -3335,7 +3373,8 @@ function Base.iterate(c::Chunks, st::ChunkState=ChunkState(getfield(c, :p).datas
     ps = getfield(c, :poolspec)
     tasklimit = _chunktasks(c)
     ps === nothing || (t = _poolcolumns(t, fill(ps, length(t.columns)); tasklimit))
-    t = _finishstrings(t, stringtype, getfield(c, :stringrequests); tasklimit)
+    t = _finishstrings(t, stringtype, getfield(c, :stringrequests);
+                       tasklimit, poolrefs=getfield(c, :poolrefs))
     f = File(getfield(c, :name), t, Dict(nm => j for (j, nm) in enumerate(names(t))))
     return f, ChunkState(bi.nextstart, st.rowbase + t.nrows, st.batch + 1)
 end
@@ -3429,7 +3468,7 @@ end
 
 function Chunks(source; types=nothing, ntasks::Union{Nothing, Int}=nothing,
                 maxproblems::Int=10_000, stringtype::Type=DataString,
-                pool=DEFAULT_POOL, select=nothing, drop=nothing, strict::Bool=false,
+                pool=DEFAULT_POOL, poolrefs=UInt32, select=nothing, drop=nothing, strict::Bool=false,
                 on_error::Symbol=strict ? :error : :warn, kw...)
     nt = something(ntasks, Threads.nthreads())
     nt >= 1 || throw(ArgumentError("ntasks must be ≥ 1 (got $nt)"))
@@ -3437,6 +3476,7 @@ function Chunks(source; types=nothing, ntasks::Union{Nothing, Int}=nothing,
     _checkonerror(on_error)
     _checkstringtype(stringtype)
     name = _sourcename(source)
+    _checkpoolrefs(poolrefs)
     poolspec = _poolpolicy(pool)   # per-batch policy (Dict/vector forms: File only)
     pool isa Union{AbstractDict, AbstractVector} &&
         throw(ArgumentError("Chunks takes a single pool policy (Bool / ratio / (ratio, cap))"))
@@ -3478,7 +3518,7 @@ function Chunks(source; types=nothing, ntasks::Union{Nothing, Int}=nothing,
         stringrequests = _settlestringrequests(plan, seedtypes, maxlens, stringtype)
         return Chunks(name, p, windowbytes, nbatches, p.names[plan.sources],
                       _settledplan(plan, seedtypes, allowmissing), maxproblems,
-                      on_error, stringtype, stringrequests, poolspec, Ref(false))
+                      on_error, stringtype, stringrequests, poolspec, poolrefs, Ref(false))
     finally
         _joinprefetch!(workers)
     end

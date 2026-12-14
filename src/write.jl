@@ -836,8 +836,8 @@ const _EMPTY_WRITECOLUMNS = (
     DataStringVector{Union{Missing, DataString}}(DataStringPayload[], Vector{UInt8}[]),
     Vector{Timestamp{Dates.Nanosecond}}(),
     Vector{Union{Missing, Timestamp{Dates.Nanosecond}}}(),
-    PooledArray(String[]),
-    PooledArray(Union{Missing, String}[]),
+    PooledArray(String[], UInt32),
+    PooledArray(Union{Missing, String}[], UInt32),
     Vector{Time}(),
     Vector{Union{Missing, Time}}(),
 )
