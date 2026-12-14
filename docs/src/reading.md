@@ -247,7 +247,25 @@ accepted forms are:
 - `(ratio, maximum_levels)` such as `pool=(0.2, 500)`; or
 - a dictionary or vector of per-column policies for `CSV.File`.
 
-Only text columns are pooled, into PooledArrays.jl vectors.
+Only text columns are pooled, into PooledArrays.jl vectors. By default each
+row stores a `UInt32` reference to an entry in the pool. For columns with
+many rows and few distinct values, use `poolrefs=:auto` to choose the
+smallest of `UInt8`, `UInt16`, and `UInt32` that fits each pool. A missing
+value counts as one entry. For example, a column with 255 distinct strings
+uses one byte per row, or two bytes if it also contains missing values.
+This reduces the size of the returned reference vector. The parser still
+builds its initial references as `UInt32`.
+
+```julia
+file = CSV.File("events.csv"; pool=Dict(:category => true), poolrefs=:auto)
+```
+
+You can request a fixed width with `poolrefs=UInt8`, `UInt16`, or `UInt32`.
+An undersized type raises an `ArgumentError`. Choose a wider type if you
+plan to add new levels after reading. The option does not enable pooling
+by itself. For multiple inputs the width must fit the combined pool,
+including any pooled source labels. `CSV.Chunks` chooses the width for
+each batch independently.
 
 With `transpose=true`, input rows become output columns, and `types`,
 `dateformat`, and `pool` dictionaries use the output column names. `select`,
@@ -448,7 +466,7 @@ with `Missing`: integers, floats, `Bool`, `Char`, `Date`, `DateTime`, `Time`,
 such as DataDecimals decimals. The schema must carry its names and types as
 type parameters, as `Tables.Schema(names, types)` does for up to 65,535
 columns. `types`, `stringtype`, `select`, and `drop` do not apply, nor do
-`pool`, `downcast`, `transpose`, and `scan` for `CSV.File`, and `on_error`
+`pool`, `poolrefs`, `downcast`, `transpose`, and `scan` for `CSV.File`, and `on_error`
 and `strict` only accept the strict behavior. The other keywords of each
 reader work as usual; `CSV.File` fills its columns on `ntasks` tasks.
 
